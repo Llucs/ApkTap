@@ -65,6 +65,14 @@ Options:
   --dpi X      DPI filter (nodpi, 480dpi, etc)
   --out DIR    Output directory (default: .)
   --auto       Auto-download best variant without prompts
+  --cookie X   Cloudflare cf_clearance cookie for blocked pages
+
+Cookie help:
+  Some pages are behind Cloudflare. To bypass:
+  1. Open the URL in a browser, solve the challenge
+  2. Open devtools (F12) > Application > Cookies > cf_clearance
+  3. Run: apktap --cookie 'cf_clearance=...' --org whatsapp-inc whatsapp-messenger
+  Or set: export APKTAP_COOKIE='cf_clearance=...'
 
 Examples:
   apktap "home up samsung"
@@ -82,6 +90,7 @@ Examples:
     org_repo = None
     pkg_flag = False
     auto_mode = False
+    cookie = None
 
     i = 0
     while i < len(args):
@@ -105,9 +114,15 @@ Examples:
             i += 1
         elif a == "--auto":
             auto_mode = True
+        elif a == "--cookie" and i + 1 < len(args):
+            cookie = args[i + 1]
+            i += 1
         elif not a.startswith("--") and app_name is None and org_repo is None:
             app_name = a
         i += 1
+
+    if cookie:
+        os.environ["APKTAP_COOKIE"] = cookie
 
     os.makedirs(out_dir, exist_ok=True)
 

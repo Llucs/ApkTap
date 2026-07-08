@@ -1,4 +1,6 @@
-import urllib.request, urllib.error, gzip, time, json
+import urllib.request, urllib.error, urllib.parse
+import http.cookiejar
+import gzip, time, json, subprocess, io, os, re
 
 BASE = "https://www.apkmirror.com"
 
@@ -10,28 +12,184 @@ HEADERS = {
     "DNT": "1",
     "Connection": "keep-alive",
     "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
 }
+
+_cj = http.cookiejar.CookieJar()
+
+
+def _load_cookie(val):
+    if not val:
+        return
+    for pair in val.split(";"):
+        pair = pair.strip()
+        if "=" in pair:
+            name, val = pair.split("=", 1)
+            c = http.cookiejar.Cookie(
+                version=0, name=name.strip(), value=val.strip(),
+                port=None, port_specified=False,
+                domain="www.apkmirror.com", domain_specified=True,
+                domain_initial_dot=False, path="/", path_specified=True,
+                secure=True, expires=None, discard=True,
+                comment=None, comment_url=None, rest={},
+            )
+            _cj.set_cookie(c)
+
+
+_load_cookie(os.environ.get("APKTAP_COOKIE", ""))
+
+_opener = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(_cj),
+    urllib.request.HTTPRedirectHandler(),
+)
+
+
+class _FakeResponse:
+    def __init__(self, data, headers=None, final_url=""):
+        self._buf = io.BytesIO(data if isinstance(data, bytes) else data.encode())
+        self._h = headers or {}
+        self._url = final_url
+
+    def read(self, n=-1):
+        return self._buf.read(n)
+
+    def geturl(self):
+        return self._url
+
+    @property
+    def headers(self):
+        return self._h
+
+
+def _get_cookie():
+    return os.environ.get("APKTAP_COOKIE", "")
+
+
+def _is_cloudflare(body):
+    return b"Just a moment" in body[:2000]
+
+
+def _find_curl():
+    for name in ["curl_chrome116", "curl-impersonate", "curl"]:
+        try:
+            subprocess.run([name, "--version"], capture_output=True, timeout=5)
+            return name
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def _cloudscraper_fetch(url, **kw):
+    try:
+        import cloudscraper as _cs
+    except ImportError:
+        return None
+    try:
+        r = _cs.create_scraper().get(url, timeout=30, headers={k: v for k, v in HEADERS.items()})
+        if r.status_code == 200:
+            return _FakeResponse(r.content, dict(r.headers), r.url)
+    except Exception:
+        pass
+    return None
+
+
+def _curl_fetch(url, method="GET", data=None, headers_out=None, timeout=30):
+    curl = _find_curl()
+    if not curl:
+        return None
+
+    cmd = [curl, "-s", "-L", "--compressed", "--max-time", str(timeout)]
+    if curl == "curl":
+        cmd.append("--http2")
+    if method == "HEAD":
+        cmd.append("-I")
+    elif method == "POST":
+        cmd.extend(["-X", "POST"])
+        if data:
+            cmd.extend(["--data-binary", data.decode() if isinstance(data, bytes) else data])
+    for k, v in HEADERS.items():
+        cmd.extend(["-H", f"{k}: {v}"])
+    if headers_out:
+        for k, v in headers_out.items():
+            cmd.extend(["-H", f"{k}: {v}"])
+    cookie = _get_cookie()
+    if cookie:
+        cmd.extend(["-H", f"Cookie: {cookie}"])
+    cmd.append(url)
+
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout + 5)
+    except FileNotFoundError:
+        return None
+    if r.returncode != 0:
+        return None
+
+    out = r.stdout
+    if _is_cloudflare(out):
+        return None
+
+    if method == "HEAD":
+        for line in out.decode(errors="replace").splitlines():
+            if line.lower().startswith("location:"):
+                return _FakeResponse(b"", final_url=line.split(":", 1)[1].strip())
+        return _FakeResponse(b"", final_url=url)
+
+    return _FakeResponse(out)
 
 
 def _open(url, method="GET", data=None, headers_out=None, timeout=30):
+    if isinstance(url, str):
+        url = urllib.parse.urlsplit(url).geturl()
     req = urllib.request.Request(url, method=method, data=data)
     for k, v in HEADERS.items():
         req.add_header(k, v)
     if headers_out:
         for k, v in headers_out.items():
             req.add_header(k, v)
+    cookie = _get_cookie()
+    if cookie:
+        req.add_header("Cookie", cookie)
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
+        return _opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as e:
+        if e.code == 403:
+            raw = e.read()
+            ce = e.headers.get("Content-Encoding", "")
+            body = gzip.decompress(raw) if "gzip" in ce else raw
+            if _is_cloudflare(body):
+                fr = _curl_fetch(url, method, data, headers_out, timeout)
+                if fr is not None:
+                    return fr
+                hints = []
+                if not _get_cookie():
+                    hints.append(
+                        "set APKTAP_COOKIE='cf_clearance=...' "
+                        "(get from browser devtools after solving the challenge)"
+                    )
+                cl = _find_curl()
+                if cl and cl != "curl":
+                    hints.append("install curl-impersonate (pkg install curl-impersonate)")
+                hint = " | ".join(hints) if hints else "no bypass available"
+                raise RuntimeError(
+                    f"HTTP 403: Cloudflare blocked {url}\n"
+                    f"Help: {hint}"
+                ) from e
+            raise RuntimeError(f"HTTP 403: {url}") from e
         raise RuntimeError(f"HTTP {e.code}: {url}") from e
     except urllib.error.URLError as e:
         raise RuntimeError(f"URL error: {e.reason}") from e
-    return resp
 
 
 def _body(resp):
     content = resp.read()
-    ce = resp.headers.get("Content-Encoding", "")
+    # urllib responses have real headers; _FakeResponse uses a dict
+    if hasattr(resp.headers, "get"):
+        ce = resp.headers.get("Content-Encoding", "")
+    else:
+        ce = ""
     if "gzip" in ce:
         content = gzip.decompress(content)
     return content
@@ -39,8 +197,7 @@ def _body(resp):
 
 def get(url, delay=0.6, **kw):
     time.sleep(delay)
-    resp = _open(url, **kw)
-    return _body(resp).decode("utf-8", errors="replace")
+    return _body(_open(url, **kw)).decode("utf-8", errors="replace")
 
 
 def get_bytes(url, delay=0.3, **kw):
