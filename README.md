@@ -43,25 +43,31 @@ cd ApkTap
 pip install .
 ```
 
+After installation the `apktap` command is available globally.
+You can also `import apktap` in any Python script.
+
 ## Usage
 
 ### CLI
 
 ```bash
 # Interactive search
-python -m apktap "home up samsung"
+apktap "home up samsung"
 
 # Download the best variant automatically
-python -m apktap --auto --org samsung-electronics-co-ltd home-up
+apktap --auto --org samsung-electronics-co-ltd home-up
 
 # Specify version and architecture
-python -m apktap --auto --org google-inc youtube --version 19.16.36 --arch arm64-v8a
+apktap --auto --org google-inc youtube --version 19.16.36 --arch arm64-v8a
 
 # Look up by package name
-python -m apktap --pkg com.samsung.android.app.homup
+apktap --pkg com.samsung.android.app.homup
 
 # Save to a custom directory
-python -m apktap --auto --org google-inc youtube --out ./downloads
+apktap --auto --org google-inc youtube --out ./downloads
+
+# Or via python -m if you prefer
+python -m apktap --auto --org google-inc youtube
 ```
 
 ### Python API

@@ -54,7 +54,8 @@ def main():
     args = sys.argv[1:]
 
     if not args or args[0] in ("-h", "--help"):
-        print(f"""Usage: python -m apktap <app-name|url> [options]
+        print(f"""Usage: apktap <app-name|url> [options]
+   (or: python -m apktap <app-name|url> [options])
 
 Options:
   --pkg        Search by package name (e.g. com.samsung.android.app.homup)
@@ -66,9 +67,9 @@ Options:
   --auto       Auto-download best variant without prompts
 
 Examples:
-  python -m apktap "home up samsung"
-  python -m apktap --pkg com.samsung.android.app.homup
-  python -m apktap --auto --org samsung-electronics-co-ltd home-up
+  apktap "home up samsung"
+  apktap --pkg com.samsung.android.app.homup
+  apktap --auto --org samsung-electronics-co-ltd home-up
 """)
         return
 
