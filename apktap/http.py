@@ -84,7 +84,7 @@ def _find_curl():
     return None
 
 
-def _cloudscraper_fetch(url, **kw):
+def _cloudscraper_fetch(url, *a, **kw):
     try:
         import cloudscraper as _cs
     except ImportError:
@@ -98,7 +98,7 @@ def _cloudscraper_fetch(url, **kw):
     return None
 
 
-def _curl_cffi_fetch(url, **kw):
+def _curl_cffi_fetch(url, *a, **kw):
     try:
         from curl_cffi import requests as _cr
     except ImportError:
@@ -289,11 +289,7 @@ def _open(url, method="GET", data=None, headers_out=None, timeout=30):
                     )
                 if not HEADLESS:
                     hints.append("use --headless flag (auto-installs Chromium browser)")
-                try:
-                    import curl_cffi
-                    hints.append("pip install cloudscraper or curl-cffi for automatic bypass")
-                except ImportError:
-                    hints.append("pip install cloudscraper or curl-cffi for automatic bypass")
+                hints.append("pip install cloudscraper or curl-cffi for automatic bypass")
                 cl = _find_curl()
                 if cl and cl != "curl":
                     hints.append("install curl-impersonate (pkg install curl-impersonate)")
