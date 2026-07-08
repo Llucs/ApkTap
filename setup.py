@@ -4,11 +4,7 @@ setup(
     name="apktap",
     version="1.0.0",
     packages=find_packages(include=["apktap*"]),
-    install_requires=[
-        "requests>=2.28",
-        "beautifulsoup4>=4.11",
-        "lxml>=4.9",
-    ],
+    install_requires=[],
     entry_points={
         "console_scripts": [
             "apktap = apktap.cli:main",

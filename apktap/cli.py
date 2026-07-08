@@ -1,6 +1,6 @@
 import sys, os, re
 
-from .models import App
+from . import html as _html
 from .api import (
     search_by_name,
     search_by_package,
@@ -9,7 +9,7 @@ from .api import (
     get_download_url,
     download_file,
 )
-from .session import BASE
+from .http import BASE
 
 
 def _pick(items, prompt):
@@ -31,20 +31,20 @@ def _pick(items, prompt):
         print("  Invalid choice.")
 
 
-def _find_best_variant(variants, arch_filter=None, dpi_filter=None):
+def _find_best(variants, arch_filter=None, dpi_filter=None):
     candidates = list(variants)
     if arch_filter:
-        exact = [v for v in candidates if v.arch == arch_filter]
-        candidates = exact or [v for v in candidates if v.arch in ("universal", "noarch")]
+        exact = [v for v in candidates if v["arch"] == arch_filter]
+        candidates = exact or [v for v in candidates if v["arch"] in ("universal", "noarch")]
     if dpi_filter:
-        exact = [v for v in candidates if v.dpi == dpi_filter]
+        exact = [v for v in candidates if v["dpi"] == dpi_filter]
         if exact:
             candidates = exact
-    apk = [v for v in candidates if v.type == "apk"]
+    apk = [v for v in candidates if v["type"] == "apk"]
     candidates = apk or candidates
-    for key in ["universal", "noarch", "arm64-v8a"]:
+    for key in ("universal", "noarch", "arm64-v8a"):
         for v in candidates:
-            if v.arch == key:
+            if v["arch"] == key:
                 return v
     return candidates[0] if candidates else None
 
@@ -111,21 +111,23 @@ Examples:
 
     os.makedirs(out_dir, exist_ok=True)
 
+    app = None
     if pkg_flag and app_name:
         print(f"Searching for package '{app_name}'...")
-        app = search_by_package(app_name)
-        if not app:
+        res = search_by_package(app_name)
+        if not res:
             print(f"Package '{app_name}' not found.")
             return
-        print(f"App: {app.name}")
-        app_url = app.url
+        print(f"App: {res[0]}")
+        app = res
+        app_url = _html.urljoin(BASE, res[1])
     elif org_repo:
         org, repo = org_repo
         app_url = f"{BASE}/apk/{org}/{repo}/"
-        app = App(name=repo, url=app_url)
+        app_name = repo
     elif app_name and app_name.startswith("http"):
         app_url = app_name
-        app = App(name=app_url.rstrip("/").split("/")[-1], url=app_url)
+        app_name = app_url.rstrip("/").split("/")[-1]
     elif app_name:
         print(f"Searching for '{app_name}'...")
         results = search_by_name(app_name)
@@ -134,19 +136,22 @@ Examples:
             return
         seen = {}
         unique = []
-        for a in results:
-            if a.name not in seen:
-                seen[a.name] = True
-                unique.append(a)
+        for n, h in results:
+            if n not in seen:
+                seen[n] = h
+                unique.append((n, h))
         if len(unique) == 1 or auto_mode:
             app = unique[0]
-            print(f"App: {app.name}")
+            app_name = unique[0][0]
+            app_url = _html.urljoin(BASE, unique[0][1])
+            print(f"App: {app_name}")
         else:
-            idx = _pick([a.name for a in unique], "App:")
+            idx = _pick([x[0] for x in unique], "App:")
             if idx is None:
                 return
             app = unique[idx]
-        app_url = app.url
+            app_name = app[0]
+            app_url = _html.urljoin(BASE, app[1])
     else:
         print("No valid arguments. Use --help for usage.")
         return
@@ -157,31 +162,35 @@ Examples:
         print("No versions found.")
         return
 
+    version = None
     if version_filter:
-        chosen = [v for v in versions if version_filter in v.name]
-        version = chosen[0] if chosen else None
+        for v in versions:
+            if version_filter in v[0]:
+                version = v
+                break
         if not version:
             print(f"Version '{version_filter}' not found.")
             return
     elif len(versions) == 1 or auto_mode:
         version = versions[0]
-        print(f"Version: {version.name}")
+        print(f"Version: {version[0]}")
     else:
-        idx = _pick([v.name for v in versions], "Version:")
+        idx = _pick([v[0] for v in versions], "Version:")
         if idx is None:
             return
         version = versions[idx]
 
+    version_url = _html.urljoin(BASE, version[1])
+
     print("Fetching variants...")
-    variants = get_variants(version.url)
+    variants = get_variants(version_url)
     if not variants:
         print("Getting direct download link...")
-        dl_url = get_download_url(version.url)
+        dl_url = get_download_url(version_url)
         if not dl_url:
             print("Failed to obtain download link.")
             return
-        ext = "apk"
-        out_name = re.sub(r'[^\w.-]', '_', app.name) + "." + ext
+        out_name = re.sub(r'[^\w.-]', '_', app_name) + ".apk"
         out_path = os.path.join(out_dir, out_name)
         print(f"URL: {dl_url}")
         print(f"Saving to: {out_path}")
@@ -189,18 +198,19 @@ Examples:
         print(f"Done! SHA256: {sha}")
         return
 
+    variant = None
     if auto_mode:
-        variant = _find_best_variant(variants, arch_filter, dpi_filter)
+        variant = _find_best(variants, arch_filter, dpi_filter)
         if not variant:
             print("No compatible variant found.")
             return
     else:
         filtered = list(variants)
         if arch_filter:
-            exact = [v for v in filtered if v.arch == arch_filter]
-            filtered = exact or [v for v in filtered if v.arch in ("universal", "noarch")]
+            exact = [v for v in filtered if v["arch"] == arch_filter]
+            filtered = exact or [v for v in filtered if v["arch"] in ("universal", "noarch")]
         if dpi_filter:
-            exact = [v for v in filtered if v.dpi == dpi_filter]
+            exact = [v for v in filtered if v["dpi"] == dpi_filter]
             if exact:
                 filtered = exact
         if not filtered:
@@ -209,7 +219,7 @@ Examples:
             variant = filtered[0]
         else:
             idx = _pick(
-                [f"{v.version} | {v.type.upper()} | {v.arch} | Android {v.android} | {v.dpi}"
+                [f"{v['version']} | {v['type'].upper()} | {v['arch']} | Android {v['android']} | {v['dpi']}"
                  for v in filtered],
                 "Variant:",
             )
@@ -218,15 +228,15 @@ Examples:
             variant = filtered[idx]
 
     print("Resolving download link...")
-    dl_url = get_download_url(variant.url)
+    dl_url = get_download_url(_html.urljoin(BASE, variant["url"]))
     if not dl_url:
         print("Failed to obtain download link.")
         return
 
-    app_slug = re.sub(r'[^\w.-]', '_', app.name)
-    ver_slug = variant.version.split()[0].replace(" ", "_")
-    ext = "apkm" if variant.type == "bundle" else "apk"
-    out_name = f"{app_slug}-{ver_slug}-{variant.arch}.{ext}"
+    app_slug = re.sub(r'[^\w.-]', '_', app_name)
+    ver_slug = variant["version"].split()[0].replace(" ", "_")
+    ext = "apkm" if variant["type"] == "bundle" else "apk"
+    out_name = f"{app_slug}-{ver_slug}-{variant['arch']}.{ext}"
     out_path = os.path.join(out_dir, out_name)
 
     print(f"URL: {dl_url}")

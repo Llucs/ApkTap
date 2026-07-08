@@ -1,115 +1,135 @@
 import re, hashlib, sys
-from urllib.parse import urljoin, quote
 
-from .models import App, Version, Variant
-from .session import APKMSession, BASE
-
-_api = APKMSession()
+from . import http, html
+from .http import BASE
 
 
 def search_by_name(query):
-    url = f"{BASE}/?post_type=app_release&searchtype=apk&s="
-    soup = _api.soup(url + quote(query, safe=""))
-    apps = []
-    for row in soup.select("div.appRow"):
-        a = row.select_one("h5.appRowTitle a")
+    from urllib.parse import quote
+    body = http.get(f"{BASE}/?post_type=app_release&searchtype=apk&s={quote(query, safe='')}")
+    root = html.parse(body)
+    results = []
+    for row in html.find_all(root, "div", "appRow"):
+        a = html.find(row, "a", "fontBlack")
         if not a:
             continue
-        apps.append(App(name=a.get_text(strip=True), url=urljoin(BASE, a["href"])))
-        if len(apps) >= 15:
+        name = html.get_text(a)
+        href = a.attrs.get("href", "")
+        if not name or not href:
+            continue
+        results.append((name, href))
+        if len(results) >= 15:
             break
-    return apps
+    return results
 
 
 def search_by_package(pkg_name):
     api_url = f"{BASE}/wp-json/apkm/v1/app_exists/"
     auth = "YXBpLXRvb2xib3gtZm9yLWdvb2dsZS1wbGF5OkNiVVcgQVVMZyBNRVJXIHU4M3IgS0s0SCBEbmJL"
-    r = _api.post(
-        api_url,
-        json={"pnames": [pkg_name]},
-        headers={"Authorization": f"Basic {auth}"},
-    )
-    if r.status_code != 200:
-        return None
-    for entry in r.json().get("data", []):
+    raw = http.post(api_url, {"pnames": [pkg_name]}, {"Authorization": f"Basic {auth}"})
+    import json
+    for entry in json.loads(raw).get("data", []):
         if entry.get("pname") == pkg_name and entry.get("exists"):
             d = entry["app"]
-            return App(name=d.get("name", ""), url=urljoin(BASE, d.get("link", "")), package=pkg_name)
+            return (d.get("name", ""), d.get("link", ""))
     return None
 
 
 def get_versions(app_url):
-    soup = _api.soup(app_url)
+    root = html.parse(http.get(app_url))
+    widget = html.find(root, class_="listWidget")
+    if not widget:
+        return []
     versions = []
     seen = set()
-    for a in soup.select('.listWidget a.fontBlack[href]'):
-        name = a.get_text(strip=True)
-        if not name or name in seen:
+    for a in html.find_all(widget, "a", "fontBlack"):
+        name = html.get_text(a)
+        href = a.attrs.get("href", "")
+        if not name or not href or name in seen:
             continue
         seen.add(name)
-        versions.append(Version(name=name, url=urljoin(BASE, a["href"])))
+        versions.append((name, href))
     return versions
 
 
+def _is_variant_row(row):
+    cells = html.find_all(row, "div", "table-cell")
+    if len(cells) < 5:
+        return False
+    a = html.find(cells[4], "a")
+    if not a:
+        return False
+    href = a.attrs.get("href", "")
+    if not href or "#" in href:
+        return False
+    vals = [html.get_text(c) for c in cells[:4]]
+    if not any(v.strip() for v in vals):
+        return False
+    return True
+
+
 def get_variants(version_url):
-    soup = _api.soup(version_url)
-    table = soup.select_one(".variants-table")
+    root = html.parse(http.get(version_url))
+    table = html.find(root, class_="variants-table")
     if not table:
         return []
     variants = []
-    for row in table.select("div.table-row"):
-        cells = row.select("div.table-cell")
-        if len(cells) < 5:
+    for row in html.find_all(table, "div", "table-row"):
+        if not _is_variant_row(row):
             continue
-        a = cells[4].select_one("a[href]")
-        if not a:
-            continue
-        ver = cells[0].get_text(" ", strip=True)
-        arch = cells[1].get_text(strip=True)
-        android = cells[2].get_text(strip=True)
-        dpi = cells[3].get_text(strip=True)
+        cells = html.find_all(row, "div", "table-cell")
+        a = html.find(cells[4], "a")
+        ver_a = html.find(cells[0], "a")
+        ver = html.get_text(ver_a) if ver_a else html.get_text(cells[0])
+        arch = html.get_text(cells[1])
+        android = html.get_text(cells[2])
+        dpi = html.get_text(cells[3])
         ver_clean = re.sub(r'\s+(BUNDLE|APK)', '', ver).strip()
-        variants.append(Variant(
-            version=ver_clean,
-            arch=arch,
-            dpi=dpi,
-            android=android,
-            type="bundle" if "BUNDLE" in ver else "apk",
-            url=urljoin(BASE, a["href"]),
-        ))
+        variants.append({
+            "version": ver_clean,
+            "arch": arch,
+            "dpi": dpi,
+            "android": android,
+            "type": "bundle" if "BUNDLE" in ver else "apk",
+            "url": a.attrs.get("href", ""),
+        })
     return variants
 
 
 def get_download_url(variant_url):
-    soup = _api.soup(variant_url)
-    btn = soup.select_one("a.downloadButton[href]")
+    root = html.parse(http.get(variant_url))
+    btn = html.find(root, "a", "downloadButton")
     if not btn:
         return None
-    dl_page = urljoin(BASE, btn["href"])
-    soup2 = _api.soup(dl_page)
-    for sel in [
-        "a[rel='nofollow'][href*='download.php']",
-        "a[href*='key=']",
-        ".card-with-tabs a[href]",
-    ]:
-        el = soup2.select_one(sel)
-        if el:
-            r = _api.get(urljoin(BASE, el["href"]), delay=0.3, allow_redirects=True, stream=True)
-            r.close()
-            return r.url
-    return None
+    dl_page = html.urljoin(BASE, btn.attrs.get("href", ""))
+    root2 = html.parse(http.get(dl_page))
+    el = html.find(root2, "a", attrs={"rel": "nofollow"})
+    if not el or "download.php" not in el.attrs.get("href", ""):
+        el = None
+        for cand in html.find_all(root2, "a"):
+            if "key=" in cand.attrs.get("href", ""):
+                el = cand
+                break
+    if not el:
+        card = html.find(root2, class_="card-with-tabs")
+        if card:
+            el = html.find(card, "a")
+    if not el:
+        return None
+    return http.resolve_redirect(html.urljoin(BASE, el.attrs.get("href", "")))
 
 
 def download_file(download_url, output_path):
-    r = _api.get(download_url, delay=0.3, stream=True)
-    total = int(r.headers.get("content-length", 0))
-    written = 0
+    body, headers, _ = http.get_bytes(download_url)
+    total = int(headers.get("Content-Length", 0) or headers.get("content-length", 0) or 0)
     sha256 = hashlib.sha256()
+    written = 0
     last_pct = -1
     with open(output_path, "wb") as f:
-        for chunk in r.iter_content(chunk_size=65536):
-            if not chunk:
-                continue
+        remaining = body
+        while remaining:
+            chunk = remaining[:65536]
+            remaining = remaining[65536:]
             f.write(chunk)
             sha256.update(chunk)
             written += len(chunk)
@@ -117,7 +137,7 @@ def download_file(download_url, output_path):
                 pct = int(100 * written / total)
                 if pct != last_pct:
                     last_pct = pct
-                    sys.stderr.write(f"\r  {pct}% ({written // 1024 // 1024}MB / {total // 1024 // 1024}MB)")
+                    sys.stderr.write(f"\r  {pct}% ({written // 1048576}MB / {total // 1048576}MB)")
                     sys.stderr.flush()
-    sys.stderr.write(f"\r  100% ({written // 1024 // 1024}MB)\n")
+    sys.stderr.write(f"\r  100% ({written // 1048576}MB)\n")
     return sha256.hexdigest()
