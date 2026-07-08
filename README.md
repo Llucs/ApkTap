@@ -5,29 +5,42 @@
 <h1 align="center">ApkTap</h1>
 
 <p align="center">
-  <b>Download APK files from APKMirror — fast, simple, programmable.</b>
+  <b>Multi-source APK downloader — tries 4 sources, picks the newest version.</b>
 </p>
 
 <p align="center">
   <a href="https://pypi.org/project/apktap/"><img src="https://img.shields.io/pypi/v/apktap?style=flat-square" alt="PyPI"></a>
-  <a href="https://github.com/Llucs/ApkTap/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Llucs/ApkTap?style=flat-square" alt="License"></a>
+  <a href="https://github.com/Llucs/ApkTap/blob/main/LICENSE"><img src="https://img.shields.io/github/license/ApkTap?style=flat-square" alt="License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.9+-blue?style=flat-square" alt="Python"></a>
 </p>
 
 ---
 
-ApkTap lets you search, browse, and download APK files from [APKMirror](https://www.apkmirror.com)
-directly from your terminal or your own Python code. No API keys, no sign-up, no Android emulator.
+ApkTap searches and downloads APK files from **4 sources** automatically,
+selecting the newest version available. No API keys, no sign-up, no Android emulator.
+
+## Sources
+
+| # | Source | Method | Cloudflare | Catalog |
+|---|--------|--------|------------|---------|
+| 1 | **APKPure** | Mobile API (`tapi.pureapk.com/v3`) | No | Largest |
+| 2 | **F-Droid** | JSON API (`f-droid.org/api/v1`) | No | FOSS only |
+| 3 | **Uptodown** | HTML scrape | No | Large |
+| 4 | **APKMirror** | REST API + HTML scrape | Yes (see --headless) | Large |
+
+When you search by package name (`--pkg`), the orchestrator queries all sources
+and returns the app with the highest version code/name.
 
 ## Features
 
-- **Search apps** by name or Android package ID
-- **Browse versions** – pick any published release
-- **Choose variants** – filter by architecture, DPI, Android version, APK or Bundle
+- **4 sources** – tries APKPure, F-Droid, Uptodown, APKMirror; picks newest version
+- **Search by name** or **Android package ID**
+- **Browse versions & variants** on APKMirror (arch, DPI, Android API, APK/Bundle)
 - **Auto mode** – download the best variant in one command
+- **Cloudflare bypass** – chain of `curl` → `cloudscraper` → `curl_cffi` → headless Chromium
+- **Zero external deps** – core works with Python stdlib only
 - **Progress & integrity** – live progress bar + SHA-256 verification
-- **Python API** – import `apktap` in your own scripts
-- **Lightweight** – depends only on `requests` and `beautifulsoup4`
+- **Python API** – `import apktap` in your own scripts
 
 ## Installation
 
@@ -46,9 +59,38 @@ pip install .
 After installation the `apktap` command is available globally.
 You can also `import apktap` in any Python script.
 
+### Optional: Cloudflare bypass extras
+
+For automatic Cloudflare bypass on APKMirror:
+
+```bash
+# Headless browser (auto-installs Chromium)
+pip install "apktap[headless]"
+
+# Or lighter fallback libraries
+pip install cloudscraper
+pip install curl_cffi
+```
+
+Without these, ApkTap falls back to showing helpful hints on how to get
+past Cloudflare manually.
+
 ## Usage
 
-### CLI
+### CLI — multi-source (recommended)
+
+```bash
+# Auto-select best source by package name
+apktap --pkg com.whatsapp
+
+# Force F-Droid only
+apktap --fdroid --pkg org.videolan.vlc
+
+# With headless browser for APKMirror
+apktap --headless --pkg com.whatsapp
+```
+
+### CLI — APKMirror only (original flow)
 
 ```bash
 # Interactive search
@@ -59,9 +101,6 @@ apktap --auto --org samsung-electronics-co-ltd home-up
 
 # Specify version and architecture
 apktap --auto --org google-inc youtube --version 19.16.36 --arch arm64-v8a
-
-# Look up by package name
-apktap --pkg com.samsung.android.app.homup
 
 # Save to a custom directory
 apktap --auto --org google-inc youtube --out ./downloads
@@ -89,20 +128,74 @@ sha = download_file(dl_url, "./youtube.apk")
 print(f"SHA-256: {sha}")
 ```
 
-## How it works
+#### Multi-source API
 
-1. **Search** – ApkTap queries APKMirror's public search or its internal REST API
-2. **Versions** – list every published version of an app
+```python
+from apktap import sources
+
+# Search all sources for the newest version of a package
+info = sources.get_latest("com.whatsapp")
+print(f"Best source: {info['source']} — {info['version_name']}")
+
+# Download it
+sources.download(info, "./whatsapp.apk")
+```
+
+## CLI flags
+
+| Flag | Description |
+|------|-------------|
+| `--pkg` | Search by package name (enables multi-source orchestration) |
+| `--fdroid` | Search F-Droid only (with or without `--pkg`) |
+| `--headless` | Use Playwright+Chromium to bypass Cloudflare on APKMirror |
+| `--auto` | Auto-download best variant without prompts |
+| `--org REPO` | APKMirror direct org/repo download (bypasses search) |
+| `--version X` | Specific version to download (APKMirror only) |
+| `--arch X` | Architecture filter: `arm64-v8a`, `universal`, etc. |
+| `--dpi X` | DPI filter: `nodpi`, `480dpi`, etc. |
+| `--out DIR` | Output directory (default: `.`) |
+| `--cookie X` | Cloudflare `cf_clearance` cookie for blocked pages |
+
+## How it works (multi-source)
+
+1. **Orchestrator** (`sources.py`) queries all 4 sources in parallel for a package
+2. **Version comparison** – compares `version_code` first, falls back to semantic version name
+3. **Download** – streams the APK from whichever source had the newest version
+4. **APKMirror fallback** – if no other source has the app, the orchestrator returns the APKMirror link for manual variant selection
+
+### How it works (APKMirror original flow)
+
+1. **Search** – queries APKMirror's public search or its internal REST API
+2. **Versions** – lists every published version
 3. **Variants** – each version may ship multiple APK variants (arch, DPI, Android API)
 4. **Download** – resolves the Cloudflare-protected download chain and streams the file
 
 Requests are rate-limited by default (600 ms between calls) to avoid being blocked.
 
+## Cloudflare bypass
+
+APKMirror uses Cloudflare. ApkTap tries these strategies in order:
+
+1. **`curl`/`curl-impersonate`** – best if installed, fast, no heavy deps
+2. **`cloudscraper`** – Python module that mimics browser TLS fingerprints
+3. **`curl_cffi`** – Python `curl-impersonate` bindings
+4. **Headless browser** (`--headless`) – auto-installs Playwright + Chromium, runs stealth JS patches
+5. **Manual cookie** – export `cf_clearance` from browser and set `APKTAP_COOKIE`
+
+The first three are lightweight. The headless browser downloads ~200 MB of Chromium
+on first run but is the most reliable.
+
+## Adding a new source
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 ## Disclaimer
 
-ApkTap is an independent project and **is not affiliated, endorsed, or sponsored by APKMirror**.
-All APK files are hosted by APKMirror and subject to their terms of service.
-This tool is intended for personal, educational use only. Download only what you have the right to use.
+ApkTap is an independent project and **is not affiliated, endorsed, or sponsored**
+by APKMirror, APKPure, F-Droid, or Uptodown. All APK files are hosted by their
+respective sources and subject to their terms of service.
+This tool is intended for personal, educational use only. Download only what you
+have the right to use.
 
 ## License
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "apktap"
 version = "1.0.0"
-description = "Download APK files from APKMirror with ease"
+description = "Multi-source APK downloader: APKPure, F-Droid, Uptodown & APKMirror with automatic Cloudflare bypass"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
