@@ -29,23 +29,66 @@ def search_by_name(query):
     return results
 
 
+def _slug_exists(slug):
+    try:
+        req = urllib.request.Request(
+            f"https://{slug}.en.uptodown.com/android", method="HEAD", headers=_HEADERS
+        )
+        resp = urllib.request.urlopen(req, timeout=10)
+        return resp.status == 200
+    except Exception:
+        return False
+
+
+def _try_direct_slug(pkg_name):
+    parts = pkg_name.lower().split(".")
+    candidates = set()
+    for p in parts:
+        if len(p) >= 3 and p not in ("com", "org", "net", "io", "co", "uk", "app", "android"):
+            candidates.add(p)
+    for i in range(len(parts) - 1):
+        pair = f"{parts[i]}-{parts[i+1]}"
+        if len(pair) >= 5:
+            candidates.add(pair)
+    for slug in sorted(candidates, key=len, reverse=True):
+        if _slug_exists(slug):
+            return slug
+    return None
+
+
 def search_by_package(pkg_name):
-    name_hint = pkg_name.split(".")[-1] if "." in pkg_name else pkg_name
-    results = search_by_name(name_hint)
-    best = None
-    best_score = 0
-    for name, url in results:
-        if pkg_name.lower() in url.lower():
-            return {"name": name, "url": url}
-        slug = url.split("//")[1].split(".")[0]
-        score = sum(1 for word in name_hint.lower().split() if word in slug.lower())
-        if score > best_score:
-            best_score = score
-            best = (name, url)
-    if best:
-        return {"name": best[0], "url": best[1]}
-    if results:
-        return {"name": results[0][0], "url": results[0][1]}
+    parts = pkg_name.lower().split(".")
+    queries = []
+    seen_queries = set()
+    for p in reversed(parts):
+        if len(p) >= 4 and p not in seen_queries:
+            queries.append(p)
+            seen_queries.add(p)
+    if len(parts) >= 2:
+        q = " ".join(parts[1:])
+        if q not in seen_queries:
+            queries.append(q)
+    if not queries:
+        queries = [parts[-1]]
+
+    seen_urls = set()
+    for query in queries:
+        for name, url in search_by_name(query):
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            if pkg_name.lower() in url.lower():
+                return {"name": name, "url": url}
+            slug = url.split("//")[1].split(".")[0]
+            if any(p == slug for p in parts):
+                return {"name": name, "url": url}
+
+    slug = _try_direct_slug(pkg_name)
+    if slug:
+        url = f"https://{slug}.en.uptodown.com/android"
+        name = slug.replace("-", " ").title()
+        return {"name": name, "url": url}
+
     return None
 
 
