@@ -15,14 +15,14 @@ SOURCES = [
 def search_all(query):
     results = []
     seen = set()
-    for src in [_apkpure, _apkmirror, _fdroid, _uptodown]:
+    for src_name, src in [("APKPure", _apkpure), ("F-Droid", _fdroid), ("APKMirror", _apkmirror), ("Uptodown", _uptodown)]:
         try:
             if hasattr(src, "search_by_name"):
-                items = src.search_by_name(query)
-                for name, pkg in items:
-                    if pkg not in seen:
-                        seen.add(pkg)
-                        results.append((name, pkg))
+                for name, key in src.search_by_name(query):
+                    dedup = key if not key.startswith("/") else name
+                    if dedup not in seen:
+                        seen.add(dedup)
+                        results.append((name, key, src_name))
         except Exception:
             continue
     return results

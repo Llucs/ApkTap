@@ -327,28 +327,68 @@ Examples:
         app_name = app_url.rstrip("/").split("/")[-1]
     elif app_name:
         print(f"Searching for '{app_name}'...")
-        results = _api.search_by_name(app_name)
+        results = _sources.search_all(app_name)
         if not results:
             print("Nothing found.")
             return
         seen = {}
         unique = []
-        for n, h in results:
-            if n not in seen:
-                seen[n] = h
-                unique.append((n, h))
+        for n, key, src in results:
+            label = f"{n} [{src}]"
+            if label not in seen:
+                seen[label] = (n, key, src)
+                unique.append((n, key, src))
         if len(unique) == 1 or auto_mode:
-            app = unique[0]
-            app_name = unique[0][0]
-            app_url = _html.urljoin(BASE, unique[0][1])
-            print(f"App: {app_name}")
+            picked = unique[0]
         else:
-            idx = _pick([x[0] for x in unique], "App:")
+            idx = _pick([f"{n} [{src}]" for n, _, src in unique], "App:")
             if idx is None:
                 return
-            app = unique[idx]
-            app_name = app[0]
-            app_url = _html.urljoin(BASE, app[1])
+            picked = unique[idx]
+        app_name, key, src = picked
+        if src == "Uptodown":
+            dl = _uptodown.get_download_info(key)
+            if dl and dl.get("url"):
+                print(f"Source: Uptodown")
+                print(f"Version: {dl.get('version_name', '?')}")
+                out_name = re.sub(r'[^\w.-]', '_', app_name) + ".apk"
+                out_path = os.path.join(out_dir, out_name)
+                print(f"URL: {dl['url']}")
+                print(f"Saving to: {out_path}")
+                sha = _uptodown.download(dl["url"], out_path)
+                print(f"Done! SHA256: {sha}")
+                return
+            print("  Uptodown failed, falling back to APKMirror...")
+            res = _api.search_by_name(app_name)
+            if not res:
+                print("  Nothing on APKMirror either.")
+                return
+            app_url = _html.urljoin(BASE, res[0][1])
+        elif src == "APKMirror":
+            app_url = _html.urljoin(BASE, key)
+        else:
+            print(f"  Looking up {src} details...")
+            best = _sources.get_latest(key)
+            if best and best.get("url"):
+                print(f"Source: {src}")
+                print(f"Version: {best.get('version_name', '?')}")
+                out_name = re.sub(r'[^\w.-]', '_', best.get("name", app_name)) + ".apk"
+                out_path = os.path.join(out_dir, out_name)
+                print(f"URL: {best['url']}")
+                print(f"Saving to: {out_path}")
+                sha = _sources.download(best, out_path)
+                print(f"Done! SHA256: {sha}")
+                return
+            print(f"  {src} failed, falling back to APKMirror...")
+            res_am = _api.search_by_package(key)
+            if res_am:
+                app_url = _html.urljoin(BASE, res_am[1])
+            else:
+                res_am2 = _api.search_by_name(app_name)
+                if not res_am2:
+                    print("  Nothing on APKMirror either.")
+                    return
+                app_url = _html.urljoin(BASE, res_am2[0][1])
     else:
         print("No valid arguments. Use --help for usage.")
         return
