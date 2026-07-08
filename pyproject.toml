@@ -30,6 +30,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+headless = ["playwright>=1.40"]
+
 [project.urls]
 Homepage = "https://github.com/Llucs/ApkTap"
 Repository = "https://github.com/Llucs/ApkTap"

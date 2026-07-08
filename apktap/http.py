@@ -1,6 +1,6 @@
 import urllib.request, urllib.error, urllib.parse
 import http.cookiejar
-import gzip, time, json, subprocess, io, os, re
+import gzip, time, json, subprocess, io, os, re, sys
 
 BASE = "https://www.apkmirror.com"
 
@@ -17,6 +17,8 @@ HEADERS = {
     "Sec-Fetch-Site": "none",
     "Sec-Fetch-User": "?1",
 }
+
+HEADLESS = False
 
 _cj = http.cookiejar.CookieJar()
 
@@ -96,6 +98,21 @@ def _cloudscraper_fetch(url, **kw):
     return None
 
 
+def _curl_cffi_fetch(url, **kw):
+    try:
+        from curl_cffi import requests as _cr
+    except ImportError:
+        return None
+    try:
+        s = _cr.Session(impersonate="chrome131")
+        r = s.get(url, timeout=30, headers={k: v for k, v in HEADERS.items()})
+        if r.status_code == 200:
+            return _FakeResponse(r.content, dict(r.headers), r.url)
+    except Exception:
+        pass
+    return None
+
+
 def _curl_fetch(url, method="GET", data=None, headers_out=None, timeout=30):
     curl = _find_curl()
     if not curl:
@@ -140,6 +157,102 @@ def _curl_fetch(url, method="GET", data=None, headers_out=None, timeout=30):
     return _FakeResponse(out)
 
 
+class _Browser:
+    _pw = None
+    _browser = None
+    _context = None
+
+    @classmethod
+    def ensure(cls):
+        if cls._browser is not None:
+            return
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            print("Installing Playwright...", file=sys.stderr)
+            subprocess.check_call(
+                [sys.executable, "-m", "pip", "install", "playwright", "-q"],
+                timeout=120,
+            )
+            print("Installing Chromium...", file=sys.stderr)
+            subprocess.check_call(
+                [sys.executable, "-m", "playwright", "install", "chromium", "--only-shell"],
+                timeout=300,
+            )
+            from playwright.sync_api import sync_playwright
+
+        cls._pw = sync_playwright().start()
+        cls._browser = cls._pw.chromium.launch(
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+            ],
+        )
+        cls._context = cls._browser.new_context(
+            user_agent=HEADERS["User-Agent"],
+            locale="en-US",
+            viewport={"width": 1920, "height": 1080},
+        )
+
+    @classmethod
+    def close(cls):
+        if cls._context:
+            cls._context.close()
+            cls._context = None
+        if cls._browser:
+            cls._browser.close()
+            cls._browser = None
+        if cls._pw:
+            cls._pw.stop()
+            cls._pw = None
+
+
+_BROWSER_STEALTH_INIT = r"""
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+window.chrome = { runtime: {} };
+Object.defineProperty(navigator, 'plugins', {
+    get: () => [1, 2, 3, 4, 5],
+});
+Object.defineProperty(navigator, 'languages', {
+    get: () => ['en-US', 'en'],
+});
+"""
+
+
+def _browser_get(url, method="GET", timeout=60):
+    _Browser.ensure()
+    page = _Browser._context.new_page()
+    page.add_init_script(_BROWSER_STEALTH_INIT)
+    try:
+        page.goto(url, timeout=timeout * 1000, wait_until="networkidle")
+        body = page.content()
+        return _FakeResponse(
+            body.encode("utf-8"),
+            {"Content-Type": "text/html; charset=utf-8"},
+            page.url,
+        )
+    except Exception:
+        return None
+    finally:
+        page.close()
+
+
+def _browser_resolve_redirect(url, timeout=60):
+    _Browser.ensure()
+    page = _Browser._context.new_page()
+    page.add_init_script(_BROWSER_STEALTH_INIT)
+    try:
+        page.goto(url, timeout=timeout * 1000, wait_until="domcontentloaded")
+        return page.url
+    except Exception:
+        return page.url if page.url != "about:blank" else None
+    finally:
+        page.close()
+
+
 def _open(url, method="GET", data=None, headers_out=None, timeout=30):
     if isinstance(url, str):
         url = urllib.parse.urlsplit(url).geturl()
@@ -160,15 +273,27 @@ def _open(url, method="GET", data=None, headers_out=None, timeout=30):
             ce = e.headers.get("Content-Encoding", "")
             body = gzip.decompress(raw) if "gzip" in ce else raw
             if _is_cloudflare(body):
-                fr = _curl_fetch(url, method, data, headers_out, timeout)
-                if fr is not None:
-                    return fr
+                for fallback in [_curl_fetch, _cloudscraper_fetch, _curl_cffi_fetch]:
+                    fr = fallback(url, method, data, headers_out, timeout)
+                    if fr is not None:
+                        return fr
+                if HEADLESS:
+                    fr = _browser_get(url, method, timeout=300)
+                    if fr is not None:
+                        return fr
                 hints = []
                 if not _get_cookie():
                     hints.append(
                         "set APKTAP_COOKIE='cf_clearance=...' "
                         "(get from browser devtools after solving the challenge)"
                     )
+                if not HEADLESS:
+                    hints.append("use --headless flag (auto-installs Chromium browser)")
+                try:
+                    import curl_cffi
+                    hints.append("pip install cloudscraper or curl-cffi for automatic bypass")
+                except ImportError:
+                    hints.append("pip install cloudscraper or curl-cffi for automatic bypass")
                 cl = _find_curl()
                 if cl and cl != "curl":
                     hints.append("install curl-impersonate (pkg install curl-impersonate)")
@@ -185,7 +310,6 @@ def _open(url, method="GET", data=None, headers_out=None, timeout=30):
 
 def _body(resp):
     content = resp.read()
-    # urllib responses have real headers; _FakeResponse uses a dict
     if hasattr(resp.headers, "get"):
         ce = resp.headers.get("Content-Encoding", "")
     else:
@@ -208,9 +332,16 @@ def get_bytes(url, delay=0.3, **kw):
 
 def resolve_redirect(url, delay=0.3):
     time.sleep(delay)
+    if HEADLESS:
+        return _browser_resolve_redirect(url)
     resp = _open(url)
     resp.read()
     return resp.geturl()
+
+
+def browser_resolve_redirect(url, delay=0.3, timeout=60):
+    time.sleep(delay)
+    return _browser_resolve_redirect(url, timeout)
 
 
 def post(url, json_data, headers_out=None, delay=0.6):
